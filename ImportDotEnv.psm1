@@ -6,6 +6,7 @@ using namespace System.IO
 using namespace System.Management.Automation
 
 $script:trueOriginalEnvironmentVariables = @{} # Stores { VarName = OriginalValueOrNull } - a persistent record of pre-module values
+$script:previousResolvedVars = @{}
 $script:previousEnvFiles = @()
 $script:previousWorkingDirectory = $PWD.Path
 $script:e = [char]27
@@ -289,6 +290,74 @@ Parse-EnvFileInRunspace -LocalFilePath $PathToParse
     return $finalEffectiveVars
 }
 
+# Resolve merged .env values before mutating the process environment.
+# All references to managed names use the new merged configuration.
+function Resolve-DotEnvVariables {
+  [CmdletBinding()]
+  param(
+    [hashtable]$Variables,
+    [hashtable]$OriginalEnvironment
+  )
+
+  $resolved = @{}
+  $visiting = @{}
+  $pattern = '%([A-Za-z_][A-Za-z0-9_]*)%|\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}'
+
+  function Resolve-Name {
+    param([string]$Name, [string]$FromName = '')
+
+    # A self-reference, e.g. PATH=tools;%PATH%, means the original value.
+    if ($Name -eq $FromName) {
+      if ($OriginalEnvironment.ContainsKey($Name)) {
+        return $OriginalEnvironment[$Name]
+      }
+      return $null
+    }
+    if ($resolved.ContainsKey($Name)) { return $resolved[$Name] }
+    if ($visiting.ContainsKey($Name)) {
+      throw "Circular .env variable reference involving '$Name'."
+    }
+    if (-not $Variables.ContainsKey($Name)) {
+      if ($OriginalEnvironment.ContainsKey($Name)) {
+        return $OriginalEnvironment[$Name]
+      }
+      return [Environment]::GetEnvironmentVariable($Name, 'Process')
+    }
+
+    $visiting[$Name] = $true
+    try {
+      $value = [string]$Variables[$Name].Value
+      $value = [regex]::Replace($value, $pattern, [System.Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        $reference = if ($match.Groups[1].Success) {
+          $match.Groups[1].Value
+        } else {
+          $match.Groups[2].Value
+        }
+        $replacement = Resolve-Name -Name $reference -FromName $Name
+        if ($null -eq $replacement) { return $match.Value }
+        return [string]$replacement
+      })
+      $resolved[$Name] = $value
+      return $value
+    }
+    finally {
+      $visiting.Remove($Name) | Out-Null
+    }
+  }
+
+  $result = @{}
+  foreach ($name in @($Variables.Keys)) {
+    $info = $Variables[$name]
+    $result[$name] = @{
+      Value = Resolve-Name -Name $name
+      Line = $info.Line
+      SourceFile = $info.SourceFile
+    }
+  }
+  return $result
+}
+
 function Import-DotEnv {
   [CmdletBinding(DefaultParameterSetName = 'Load', HelpUri = 'https://github.com/CosmicDNA/ImportDotEnv#readme')]
   param(
@@ -352,7 +421,7 @@ function Import-DotEnv {
 
   if ($PSCmdlet.ParameterSetName -eq 'Unload') {
     Write-Debug "MODULE Import-DotEnv: Called with -Unload switch."
-    $varsFromLastLoad = Get-EnvVarsFromFiles -Files $script:previousEnvFiles -BasePath $script:previousWorkingDirectory
+    $varsFromLastLoad = $script:previousResolvedVars
 
     if ($varsFromLastLoad.Count -gt 0) {
       Write-Host "`nUnloading active .env configuration(s)..." -ForegroundColor Yellow
@@ -366,9 +435,15 @@ function Import-DotEnv {
       Restore-EnvVars -VarsToRestoreByFileMap $varsToRestoreByFileMap -VarNames $varsToRestoreNoFileAssociation -TrueOriginalEnvironmentVariables $script:trueOriginalEnvironmentVariables -BasePath $script:previousWorkingDirectory
 
       $script:previousEnvFiles = @()
+      $script:previousResolvedVars = @{}
+      $script:trueOriginalEnvironmentVariables = @{}
       $script:previousWorkingDirectory = "STATE_AFTER_EXPLICIT_UNLOAD"
       Write-Host "Environment restored. Module state reset." -ForegroundColor Green
     }
+    $script:previousResolvedVars = @{}
+    $script:trueOriginalEnvironmentVariables = @{}
+    $script:previousEnvFiles = @()
+    $script:previousWorkingDirectory = "STATE_AFTER_EXPLICIT_UNLOAD"
     return
   }
 
@@ -409,7 +484,7 @@ For `Set-Location` integration, use `Enable-ImportDotEnvCdIntegration [-Silent]`
       Write-Host "No .env configuration is currently active or managed by ImportDotEnv." -ForegroundColor Magenta
       return
     }
-    $effectiveVars = Get-EnvVarsFromFiles -Files $script:previousEnvFiles -BasePath $script:previousWorkingDirectory
+    $effectiveVars = $script:previousResolvedVars
     function Get-VarToFilesMap($files) {
       $map = @{}
       foreach ($file in $files) {
@@ -522,13 +597,35 @@ For `Set-Location` integration, use `Enable-ImportDotEnvCdIntegration [-Silent]`
   Write-Debug "MODULE Import-DotEnv: Resolved path '$resolvedPath'. Found $($currentEnvFiles.Count) .env files upstream: $($currentEnvFiles -join ', ')"
   Write-Debug "MODULE Import-DotEnv: Previous files count: $($script:previousEnvFiles.Count) ('$($script:previousEnvFiles -join ', ')'). Previous PWD: '$($script:previousWorkingDirectory)'"
 
-  $prevVars = Get-EnvVarsFromFiles -Files $script:previousEnvFiles -BasePath $script:previousWorkingDirectory
-  $currVars = Get-EnvVarsFromFiles -Files $currentEnvFiles -BasePath $resolvedPath
+  # Previous values are a snapshot, not reconstructed from files that may have changed.
+  $prevVars = $script:previousResolvedVars
+  $rawCurrVars = Get-EnvVarsFromFiles -Files $currentEnvFiles -BasePath $resolvedPath
+
+  # Capture originals before any environment changes. Keep original values for
+  # names already managed by the module (including PATH self-references).
+  $originalEnvironment = @{}
+  foreach ($name in $script:trueOriginalEnvironmentVariables.Keys) {
+    $originalEnvironment[$name] = $script:trueOriginalEnvironmentVariables[$name]
+  }
+  foreach ($name in $rawCurrVars.Keys) {
+    if (-not $originalEnvironment.ContainsKey($name)) {
+      $originalEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+    }
+  }
+
+  # Expansion failure leaves both process environment and module state intact.
+  try {
+    $currVars = Resolve-DotEnvVariables -Variables $rawCurrVars -OriginalEnvironment $originalEnvironment
+  }
+  catch {
+    Write-Error "ImportDotEnv expansion failed: $($_.Exception.Message)"
+    return
+  }
 
   # --- Unload Phase: Unset variables that were in prevVars but not in currVars, or if their value changed ---
   $varsToUnsetOrRestore = @()
   foreach ($varNameKey in $prevVars.Keys) {
-    if (-not $currVars.ContainsKey($varNameKey) -or $currVars[$varNameKey].Value -ne $prevVars[$varNameKey].Value) {
+    if (-not $currVars.ContainsKey($varNameKey)) {
       $varsToUnsetOrRestore += $varNameKey
     }
   }
@@ -538,18 +635,16 @@ For `Set-Location` integration, use `Enable-ImportDotEnvCdIntegration [-Silent]`
     $varsCoveredByFileMap = $varsToRestoreByFileMap.Values | ForEach-Object { $_ } | Sort-Object -Unique
     $varsToRestoreNoFileAssociation = $varsToUnsetOrRestore | Where-Object { $varsCoveredByFileMap -notcontains $_ }
     Restore-EnvVars -VarsToRestoreByFileMap $varsToRestoreByFileMap -VarNames $varsToRestoreNoFileAssociation -TrueOriginalEnvironmentVariables $script:trueOriginalEnvironmentVariables -BasePath $PWD.Path
+    foreach ($name in $varsToUnsetOrRestore) {
+      $script:trueOriginalEnvironmentVariables.Remove($name) | Out-Null
+    }
   }
 
   # --- Load Phase ---
   if ($currentEnvFiles.Count -gt 0) {
     foreach ($varNameKey in $currVars.Keys) {
       if (-not $script:trueOriginalEnvironmentVariables.ContainsKey($varNameKey)) {
-        $currentEnvValue = [Environment]::GetEnvironmentVariable($varNameKey, 'Process')
-        if (-not (Test-Path "Env:\$varNameKey")) {
-          $script:trueOriginalEnvironmentVariables[$varNameKey] = $null
-        } else {
-          $script:trueOriginalEnvironmentVariables[$varNameKey] = $currentEnvValue
-        }
+        $script:trueOriginalEnvironmentVariables[$varNameKey] = $originalEnvironment[$varNameKey]
       }
     }
 
@@ -568,7 +663,7 @@ For `Set-Location` integration, use `Enable-ImportDotEnvCdIntegration [-Silent]`
       }
       $isNewToSession = (-not $prevVars.ContainsKey($varNameKey))
       $hasValueChanged = $false
-      if (-not $isNewToSession -and $prevVars[$varNameKey].Value -ne $desiredValue) {
+      if (-not $isNewToSession -and $prevVars[$varNameKey].Value -cne $desiredValue) {
           $hasValueChanged = $true
       }
       Write-Verbose "Var: '$varNameKey', IsNew: $isNewToSession, HasChanged: $hasValueChanged"
@@ -609,6 +704,7 @@ For `Set-Location` integration, use `Enable-ImportDotEnvCdIntegration [-Silent]`
     }
   }
 
+  $script:previousResolvedVars = $currVars
   $script:previousEnvFiles = $currentEnvFiles
   $script:previousWorkingDirectory = $resolvedPath
 }

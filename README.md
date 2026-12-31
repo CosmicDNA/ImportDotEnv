@@ -1,208 +1,193 @@
-# ImportDotEnv PowerShell Module
+# ImportDotEnv
 
-![CI/CD](https://github.com/CosmicDNA/ImportDotEnv/actions/workflows/pester.yml/badge.svg)
-[![Coverage](https://img.shields.io/endpoint?url=https://cosmicdna.github.io/ImportDotEnv/coverage.json)](https://cosmicdna.github.io/ImportDotEnv/)
-[![PowerShell Gallery](https://img.shields.io/powershellgallery/v/ImportDotEnv?label=PowerShell%20Gallery)](https://www.powershellgallery.com/packages/ImportDotEnv)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+**Automatic `.env` loading for PowerShell, with directory-aware restoration and clickable VS Code links.**
 
-`ImportDotEnv` is a PowerShell module designed to simplify environment variable management using `.env` files. It supports hierarchical loading of `.env` files, automatic unloading/restoration of variables when changing directories (with `cd` integration), and provides helpful console output with VS Code integration.
-
-
----
+ImportDotEnv finds `.env` files in your current directory and its parents, applies the effective environment variables, and restores previous values when you leave a project. Starting with the upcoming **1.1.0** release, values can also reference other environment variables, including Windows-style `%NAME%` syntax.
 
 ## Features
 
-*   **Hierarchical `.env` Loading**: Loads `.env` files from the current directory up to the root. Variables in child `.env` files override those from parent directories.
-*   **Automatic Restoration**: When you navigate away from a directory (or load a new `.env` configuration), variables set by the previous `.env` files are automatically restored to their original values or unset if they were newly created.
-*   **`cd` Integration**: Optionally integrates with `Set-Location` (and its aliases `cd`, `sl`) to automatically process `.env` files upon directory changes.
-*   **VS Code Hyperlinks**: Console output for loaded variables includes hyperlinks that can take you directly to the variable definition in your `.env` file within VS Code. Restored variables link to a VS Code search for the variable name.
-*   **Manual Invocation**: You can manually trigger `.env` processing for any directory.
-*   **`.env` File Format**:
-    *   Supports `VAR=value` assignments.
-    *   Lines starting with `#` are treated as comments.
-    *   Empty lines are ignored.
-    *   Whitespace around variable names and values is trimmed.
+- **Hierarchical configuration:** Parent `.env` files load first; the nearest child definition wins.
+- **Variable expansion:** Supports `%NAME%`, `${NAME}`, and `${env:NAME}`.
+- **Recursive references:** Variables defined in `.env` can reference other `.env` variables.
+- **Circular-reference detection:** Rejects cycles instead of applying a partially expanded configuration.
+- **Reliable restoration:** Remembers previously applied values and restores pre-existing process variables when they are no longer managed.
+- **Optional `cd` integration:** Automatically refreshes the environment when changing directories.
+- **VS Code hyperlinks:** Terminal output links to the source `.env` line.
+- **Fast parsing:** Parses multiple `.env` files concurrently before merging them in directory order.
 
-## Preview
+## Requirements
 
-<p align="center">
-  <img src="https://github.com/user-attachments/assets/6dbc49e9-3561-4e3a-87b9-9d4df208fcac" alt="ImportDotEnv Usage" />
-</p>
+- Windows PowerShell 5.1 or PowerShell 7+
+- A terminal supporting ANSI hyperlinks for clickable links (optional)
+- VS Code for opening `vscode://` links (optional)
 
----
+## Install
 
-## Installation
-
-### From the PowerShell Gallery
-
-You can install the module directly from the [PowerShell Gallery](https://www.powershellgallery.com/packages/ImportDotEnv):
+From [PowerShell Gallery](https://www.powershellgallery.com/packages/ImportDotEnv):
 
 ```powershell
-Install-Module -Name ImportDotEnv -Scope CurrentUser -AllowClobber
+Install-Module ImportDotEnv -Scope CurrentUser -AllowClobber
+Import-Module ImportDotEnv
 ```
 
-Once installed open your $PROfILE with the command `code $PROFILE` and add:
+> **Version note:** Variable expansion requires the new release containing this feature. Until 1.1.0 is published, install the development version from the repository to try it.
+
+To load a local checkout:
+
+```powershell
+git clone https://github.com/CosmicDNA/ImportDotEnv.git
+Import-Module ./ImportDotEnv/ImportDotEnv.psm1 -Force
+```
+
+## Quick start
+
+Create `.env` in your project:
+
+```dotenv
+PROJECT_NAME=Compass
+ANDROID_SDK=%LOCALAPPDATA%\Android\Sdk
+ANDROID_NDK=${ANDROID_SDK}\ndk\29.0.14206865
+CLANGFORMAT=${ANDROID_NDK}\toolchains\llvm\prebuilt\windows-x86_64\bin\clang-format.exe
+```
+
+From the project directory:
+
+```powershell
+Import-DotEnv
+$env:ANDROID_SDK
+& $env:CLANGFORMAT --version
+```
+
+You can also load a particular directory without changing your current location:
+
+```powershell
+Import-DotEnv -Path C:\Workspaces\MyProject
+```
+
+## Automatic loading when changing directories
+
+Add these lines to your PowerShell profile (`notepad $PROFILE` or `code $PROFILE`):
 
 ```powershell
 Import-Module ImportDotEnv
-
-# Set the initial environment variables
-Import-DotEnv
-
-# Enable Cd Integration (Optional: Enable if you are willing to have the variables loaded and unloaded automatically)
 Enable-ImportDotEnvCdIntegration
 ```
 
-### Manual Installation
-
-1. Clone this repository:
-```powershell
-  git clone https://github.com/CosmicDNA/ImportDotEnv.git
-```
-
-2. Navigate to the module directory:
-```powershell
-  cd ImportDotEnv
-```
-
-3. Import the module:
-```powershell
-  Import-Module .\ImportDotEnv.psm1
-```
-
-## Usage
-
-### Manually Importing Environment Variables
-
-To load environment variables from a `.env` file in the current directory or any parent directory, use the `Import-DotEnv` function:
+Now navigating with `cd`, `sl`, or `Set-Location` refreshes the active `.env` configuration:
 
 ```powershell
-Import-DotEnv
+cd C:\Workspaces\MyProject
+cd ..
 ```
 
-This will:
+To disable the directory hook:
 
-1. Search for .env files in the current directory and its parent directories.
-2. Load the environment variables from the found .env files.
-3. Display a colorized output of the loaded variables.
-
-### Enabling/Disabling `cd` Integration
-
-For automatic `.env` processing when you change directories, you can enable or disable the `cd` integration.
-
-**Enable Integration:**
-```powershell
-Enable-ImportDotEnvCdIntegration
-```
-This makes `Set-Location` (and its aliases `cd`, `sl`) automatically manage `.env` files. This is the recommended way to use the module for an interactive shell experience.
-
-**Disable Integration:**
 ```powershell
 Disable-ImportDotEnvCdIntegration
 ```
-This restores `Set-Location`, `cd`, and `sl` to their default PowerShell behavior.
 
-### Automatic `.env` Processing on Directory Change (with `cd` Integration)
-When `cd` integration is enabled (using `Enable-ImportDotEnvCdIntegration`), the module overrides the `Set-Location` cmdlet to automatically load/unload .env files when you change directories:
+To explicitly restore all variables managed by the module:
 
 ```powershell
-cd MyProject
+Import-DotEnv -Unload
 ```
 
-This will:
+Disabling the hook does **not** unload currently managed variables; use `-Unload` separately.
 
-1. Change the directory.
+## `.env` syntax
 
-2. Load any .env files in the new directory or its parent directories.
+Use one assignment per line. Empty lines and lines beginning with `#` are ignored. Whitespace around keys and values is trimmed.
 
-3. Unload environment variables from .env files in the previous directory.
+```dotenv
+# Literal value
+MODE=development
 
+# Existing process environment variable (Windows syntax)
+SDK=%LOCALAPPDATA%\Android\Sdk
 
-### Listing Active Environment Variables
+# Existing process variable (brace syntax)
+HOME_COPY=${env:USERPROFILE}
 
-You can easily see which environment variables are currently managed by `ImportDotEnv`, what their effective values are, and which `.env` files contributed to their settings using the `-List` parameter.
+# Reference a variable from the merged .env configuration
+NDK=${SDK}\ndk\29.0.14206865
 
-> [!TIP]
-> This feature provides a clear, VS Code-friendly table of all variables managed by ImportDotEnv, including clickable hyperlinks for quick navigation and search.
+# Multiple levels of references
+FORMATTER=${NDK}\toolchains\llvm\prebuilt\windows-x86_64\bin\clang-format.exe
+```
 
-**Usage:**
+| Reference | Meaning |
+| --- | --- |
+| `%NAME%` | Resolve `NAME` from the merged `.env` configuration or the process environment. |
+| `${NAME}` | Same resolution, using brace syntax. |
+| `${env:NAME}` | Supported brace form; references are resolved by the module's variable resolver. |
+
+References to variables defined in `.env` use the **effective merged value**. If the same name appears in a parent and child file, the child's value wins.
+
+A direct self-reference can append to a pre-existing value:
+
+```dotenv
+PATH=C:\Tools;%PATH%
+```
+
+Here `%PATH%` refers to the value captured before ImportDotEnv managed `PATH`, preventing repeated imports from continually appending the same directory. Use care when overriding important variables such as `PATH`.
+
+Undefined references are left as written. Circular references between different `.env` variables cause the import to fail before applying the new configuration. Expansion is text substitution, **not PowerShell expression evaluation**: expressions such as `$(Join-Path ...)` are not executed.
+
+## Parent and child configuration
+
+For example:
+
+```text
+Workspaces/
+  .env                 # API_HOST=staging.example.test
+  MyProject/
+    .env               # API_HOST=localhost
+    src/
+```
+
+Running `Import-DotEnv` from `MyProject/src` loads both files and uses `API_HOST=localhost`.
+
+When you leave the project or explicitly unload, ImportDotEnv restores values that existed before the module managed them, or removes newly introduced variables.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `Import-DotEnv` | Load `.env` files from the current directory and its ancestors. |
+| `Import-DotEnv -Path <directory>` | Load for a specific directory. |
+| `Import-DotEnv -List` | List active variable names and their defining files. |
+| `Import-DotEnv -Unload` | Restore/unset currently managed variables. |
+| `Import-DotEnv -Help` | Show command help. |
+| `Enable-ImportDotEnvCdIntegration` | Enable automatic loading on directory changes. |
+| `Disable-ImportDotEnvCdIntegration` | Remove directory-change integration. |
+
+## VS Code hyperlinks
+
+When ImportDotEnv reports a loaded variable, its name is linked to the defining line of its `.env` file using a `vscode://file/` URL. This is a convenience feature; VS Code is not required to load variables.
+
+## Security notes
+
+`.env` files may contain credentials. Do not commit secrets to a public repository. Add appropriate `.env` files to `.gitignore`, or commit only a sanitized `.env.example`.
+
+ImportDotEnv sets **process environment variables**. Processes started from that shell can inherit them. It does not create permanent Windows user or system environment variables.
+
+## Testing
+
+The project uses [Pester](https://pester.dev/). Run the repository's test script:
 
 ```powershell
-Import-DotEnv -List
+./scripts/RunTests.ps1
 ```
 
-**Example Output:**
+The current development implementation passed **36 tests** locally, including eight tests covering variable expansion and restoration.
 
-| Environment Variable | Defined In  |
-|----------------------|-------------|
-| GALLERY_USER         | .env        |
-| GALLERY_API_KEY      | .env        |
-| ZK_LAYER_PATH        | ..\\.env    |
+## Contributing and releases
 
+Development happens in the [`development` branch](https://github.com/CosmicDNA/ImportDotEnv/tree/development). Release changes are merged into `main`; pushing a version tag such as `v1.1.0` triggers the repository's GitHub Actions release workflow.
 
-- **Name**: The environment variable name. In supported terminals (like VS Code or Windows Terminal), this will be a clickable hyperlink that opens a search for the variable in your workspace.
-- **Defined In**: Lists the `.env` files that define this variable, shown relative to your current directory. If a variable is defined in multiple `.env` files, each file is listed on a new line.
+- [Source and issues](https://github.com/CosmicDNA/ImportDotEnv)
+- [PowerShell Gallery](https://www.powershellgallery.com/packages/ImportDotEnv)
 
-> [!NOTE]
-> The value shown for each variable is the one that took precedence according to the loading hierarchy. If no .env configuration is currently active (e.g., after `Import-DotEnv -Unload` or if no .env files were found on the last load), a message will be displayed instead of the table.
+## License
 
----
-
-## Getting Help
-
-> [!TIP]
-> You can always get detailed help and usage examples for the main `Import-DotEnv` command directly in your terminal!
-
-### Using the `-Help` Parameter
-
-The `-Help` switch is supported only by the main `Import-DotEnv` command. Use it for quick, in-console help with a summary of parameters, usage, and examples.
-
-**Example:**
-
-```powershell
-Import-DotEnv -Help
-```
-
-This will print concise help and usage information for the `Import-DotEnv` command.
-
-> [!TIP]
-> You can also use PowerShell's `Get-Help` command for more detailed help, including full parameter descriptions and examples:
->
-> ```powershell
-> Get-Help Import-DotEnv -Full
-> ```
-
-> [!NOTE]
-> If you see minimal help output, run `Update-Help` to download the latest help content for all modules.
-
-
-
----
-
-## Additional Features
-
-* **Efficient Variable Management:** Only variables that are new, removed, or have changed values are set/unset when changing directories. Unchanged variables are not redundantly reloaded or printed.
-* **Smart Output:** The module only prints a ".env file" header if there are actual variable actions for that file. Restoration/unload output is grouped by file, and headers are only shown if there are actions for that file.
-* **Pre-existing Variable Restoration:** If a variable existed before any `.env` file was loaded (e.g., a global or user environment variable), it will be restored to its original value when unloading or changing directories, even if it was overwritten by a `.env` file.
-* **No Redundant Actions:** The module prevents duplicate or unnecessary file headers and does not print a file header if there are no actions for that file.
-* **Accurate Hierarchical Restoration:** When loading multiple `.env` files hierarchically, the original value for each variable is captured before any are set, ensuring correct restoration even in complex scenarios.
-
-# Contributing
-Contributions are welcome! If you'd like to contribute to this project, please follow these steps:
-
-1. Fork the repository.
-2. Create a new branch for your feature or bugfix.
-3. Make your changes and commit them.
-4. Submit a pull request.
-
-# License
-This project is licensed under the MIT License. See the LICENSE file for details.
-
-# Links
-- GitHub Repository: https://github.com/CosmicDNA/ImportDotEnv
-- PowerShell Gallery: https://www.powershellgallery.com/packages/ImportDotEnv
-- Code Coverage: https://cosmicdna.github.io/ImportDotEnv
-
-# Author
-- Cosmic DNA
-- GitHub: https://github.com/CosmicDNA
+See the repository for licensing information.
