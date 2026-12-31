@@ -60,10 +60,6 @@ Enable-ImportDotEnvCdIntegration
 > [!IMPORTANT]
 > If you already have an older version installed manually (outside `Install-Module`), `Update-Module` will not update it. Remove the old module folder first, then install from the Gallery.
 >
-> For **Windows PowerShell 5.1**, variable expansion requires **version 1.1.0 or later**. Check with:
-> ```powershell
-> Get-Module -Name ImportDotEnv -ListAvailable | Select-Object Name, Version
-> ```
 
 ### Manual Installation
 
